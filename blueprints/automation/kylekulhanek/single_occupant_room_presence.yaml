@@ -1,0 +1,82 @@
+blueprint:
+  name: Single-occupant last-known-room presence
+  description: >-
+    Tracks the most recently active room. When its sensor clears, prefers the
+    previous room if it remains occupied, then falls back to any occupied room.
+    Each sensor's friendly name must exactly match an option in both input selects.
+  domain: automation
+  input:
+    room_sensors:
+      name: Room occupancy sensors
+      selector:
+        entity:
+          multiple: true
+          filter:
+            domain: binary_sensor
+            device_class: occupancy
+    current_room:
+      name: Last-known-room helper
+      selector:
+        entity: {domain: input_select}
+    previous_room:
+      name: Previous-room helper
+      selector:
+        entity: {domain: input_select}
+    last_motion:
+      name: Last-motion helper
+      selector:
+        entity: {domain: input_datetime}
+    settle_seconds:
+      name: Settle delay
+      default: 1
+      selector:
+        number: {min: 0, max: 10, unit_of_measurement: s}
+mode: restart
+variables:
+  sensors: !input room_sensors
+  current_helper: !input current_room
+  previous_helper: !input previous_room
+triggers:
+  - trigger: state
+    entity_id: !input room_sensors
+    to: "on"
+    id: occupied
+  - trigger: state
+    entity_id: !input room_sensors
+    to: "off"
+    id: cleared
+actions:
+  - delay:
+      seconds: !input settle_seconds
+  - variables:
+      triggered_room: "{{ state_attr(trigger.entity_id, 'friendly_name') }}"
+      current: "{{ states(current_helper) }}"
+      previous: "{{ states(previous_helper) }}"
+      occupied_rooms: >-
+        {{ expand(sensors) | selectattr('state', 'eq', 'on')
+           | map(attribute='attributes.friendly_name') | list }}
+      fallback: >-
+        {{ previous if previous in occupied_rooms
+           else (occupied_rooms | first | default('Unknown')) }}
+  - choose:
+      - conditions: "{{ trigger.id == 'occupied' }}"
+        sequence:
+          - if: "{{ triggered_room != current }}"
+            then:
+              - action: input_select.select_option
+                target: {entity_id: !input previous_room}
+                data: {option: "{{ current }}"}
+              - action: input_select.select_option
+                target: {entity_id: !input current_room}
+                data: {option: "{{ triggered_room }}"}
+          - action: input_datetime.set_datetime
+            target: {entity_id: !input last_motion}
+            data: {datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"}
+      - conditions: "{{ trigger.id == 'cleared' and triggered_room == current and fallback != 'Unknown' }}"
+        sequence:
+          - action: input_select.select_option
+            target: {entity_id: !input previous_room}
+            data: {option: "{{ current }}"}
+          - action: input_select.select_option
+            target: {entity_id: !input current_room}
+            data: {option: "{{ fallback }}"}
